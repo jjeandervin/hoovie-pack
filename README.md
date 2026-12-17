@@ -252,18 +252,37 @@ Google is a Keycloak identity provider in the `hooviepack` realm, so the app and
 
 1. In Google Cloud, create an OAuth client of type **Web application**. Its only authorized redirect URI is `${KEYCLOAK_PUBLIC_URL}/realms/hooviepack/broker/google/endpoint` (for local development, `http://localhost:8081/realms/hooviepack/broker/google/endpoint`). Only the `openid`, `email` and `profile` scopes are used.
 2. Put its client ID and secret in `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. The secret never goes in Git.
-3. With Keycloak running, add or update the provider in the live realm:
+3. With Keycloak running, turn on sign-up approval first (see [Sign-up approval](#sign-up-approval)), then add or update the provider in the live realm:
 
 ```bash
-scripts/keycloak-google-idp.sh          # local stack
-scripts/keycloak-google-idp.sh --prod   # production overlay
+scripts/keycloak-signup-approval.sh setup          # local stack; add --prod for production
+scripts/keycloak-google-idp.sh                     # local stack
+scripts/keycloak-google-idp.sh --prod              # production overlay
 ```
 
-The script uses the admin CLI inside the Keycloak container with `KEYCLOAK_ADMIN` and `KEYCLOAK_ADMIN_PASSWORD` (exported values win over `.env`, which matters once the bootstrap password has been rotated). It is safe to re-run, for example after rotating the Google secret, and `--disable` turns Google sign-in off again. A fresh realm import does not include the provider, so run the script after one.
+The Google script uses the admin CLI inside the Keycloak container with `KEYCLOAK_ADMIN` and `KEYCLOAK_ADMIN_PASSWORD` (exported values win over `.env`, which matters once the bootstrap password has been rotated). It is safe to re-run, for example after rotating the Google secret, and `--disable` turns Google sign-in off again. A fresh realm import does not include the provider, so run the script after one.
 
 Settings it applies: `trustEmail` on, because Google only returns verified addresses; sync mode `IMPORT`, so Google fills the profile on first sign-in only; no stored Google tokens; and Keycloak's default **first broker login** flow. HooviePack and ACBF key their users on the Keycloak `sub`, so a person who already has a password account must be linked rather than given a second Keycloak user. With the default flow, the first Google sign-in for an email that already has an account asks for that account's password and then links the two; nothing is linked by email alone. Keep it that way while `verifyEmail` is off: an automatic link by email would let anyone who registered an unverified account with someone else's address take over that person's Google sign-in.
 
-Any Google account can create a new Keycloak user this way, just as anyone can register with a password today; family membership is still granted only through HooviePack invites. Note that the realm's **User registration** switch does not stop this: the first broker login flow creates users on its own. To allow only people who already have an account, copy the flow, remove its **Create User If Unique** step, and set the copy as the provider's first login flow.
+Any Google account can create a new Keycloak user this way, just as anyone can register with a password. With sign-up approval on, that new user cannot sign in until an administrator approves it. The realm's **User registration** switch does not stop Google sign-ups, because the first broker login flow creates users on its own.
+
+### Sign-up approval
+
+Sign-ups stay open, but every new account, whether it registered with a password or with Google, waits for an administrator before it can sign in. Family membership is still granted only through HooviePack invites; approval only decides who may sign in to the realm at all.
+
+```bash
+scripts/keycloak-signup-approval.sh setup             # once, and after a fresh realm import
+scripts/keycloak-signup-approval.sh pending           # list accounts waiting for approval
+scripts/keycloak-signup-approval.sh approve EMAIL     # approve by email or exact username
+```
+
+Add `--prod` to any of them for the production overlay. They use the same admin credentials as the Google script.
+
+How it works: `setup` creates the realm role `approved` and, the first time only, grants it to every existing user so nobody is locked out. It then copies the built-in **browser** and **registration** flows to `browser-approval` and `registration-approval`, adds a conditional step to each that denies access when the user lacks `approved`, adds a `post-login-approval` flow for identity providers, and binds them to the realm and to every identity provider. Run `setup` before adding Google so the provider picks up the post-login flow; the Google script also sets it when the flow exists. `setup` is safe to re-run.
+
+A pending user sees "Your account is waiting for approval" (from the theme's `accountPendingApproval` message) after registering and on each sign-in attempt. Keycloak sends no email when an account is approved unless SMTP is configured, so tell the person, or let them simply try again. An invitee who signs up from an invite link needs to open the link again after approval. To reject a sign-up, delete the user in the admin console.
+
+Keycloak has no built-in alert for new registrations. `pending` prints nothing to standard output when nobody is waiting, so a timer on the host can run it and send a notification only when it prints something.
 
 ## File storage
 
